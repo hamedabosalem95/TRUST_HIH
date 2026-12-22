@@ -1,0 +1,57 @@
+name: Build Android APK
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - run: npm install
+      - run: npx cap add android
+      - name: Icon and RTL
+        run: |
+          pip install pillow >/dev/null 2>&1 || true
+          python3 - <<'PY'
+          import os,re
+          from PIL import Image
+          im=Image.open('resources/icon.png').convert('RGBA')
+          for d,s in {'mdpi':48,'hdpi':72,'xhdpi':96,'xxhdpi':144,'xxxhdpi':192}.items():
+              p=f'android/app/src/main/res/mipmap-{d}'
+              r=im.resize((s,s))
+              for n in ('ic_launcher.png','ic_launcher_round.png','ic_launcher_foreground.png'):
+                  if os.path.exists(f'{p}/{n}'): r.save(f'{p}/{n}')
+          import glob
+          SP=Image.open('resources/splash-port.jpg').convert('RGB'); SL=Image.open('resources/splash-land.jpg').convert('RGB')
+          def cover(src,w,h):
+              k=max(w/src.width,h/src.height); r=src.resize((max(w,round(src.width*k)),max(h,round(src.height*k))))
+              x=(r.width-w)//2; return r.crop((x,0,x+w,h))
+          for f in glob.glob('android/app/src/main/res/drawable*/splash.png'):
+              w,h=Image.open(f).size
+              cover(SL if w>h else SP,w,h).save(f)
+          import re
+          ma=glob.glob('android/app/src/main/java/**/MainActivity.java',recursive=True)[0]
+          t=open(ma).read(); pkg=re.search(r'^package\s+([\w.]+);',t,re.M).group(1)
+          open(os.path.join(os.path.dirname(ma),'HihPrint.java'),'w').write(open('resources/android/HihPrint.java').read().replace('__PKG__',pkg))
+          if 'HIHAndroid' not in t:
+              t=re.sub(r'public class MainActivity extends BridgeActivity\s*\{\s*\}','public class MainActivity extends BridgeActivity {\n  @Override\n  public void onCreate(android.os.Bundle savedInstanceState) {\n    super.onCreate(savedInstanceState);\n    try { getBridge().getWebView().addJavascriptInterface(new HihPrint(this), "HIHAndroid"); } catch (Exception e) { }\n  }\n}',t)
+              assert 'HIHAndroid' in t, 'MainActivity'
+              open(ma,'w').write(t)
+          m='android/app/src/main/AndroidManifest.xml'
+          t=open(m).read()
+          if 'usesCleartextTraffic' not in t: t=t.replace('<application','<application android:usesCleartextTraffic="true"',1)
+          open(m,'w').write(t)
+          PY
+      - run: npx cap sync android
+      - name: Build debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TRUST-HIH-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
